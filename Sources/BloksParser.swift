@@ -39,14 +39,20 @@ extension BloksValue {
     /// array contains the given key, and returns it as a `[String: BloksValue]`.
     /// Returns `nil` if no matching map is found.
     public func findMap(containingKey targetKey: String) -> [String: BloksValue]? {
-        guard case .blok(_, let args, _) = self else { return nil }
+        guard case .blok(let name, let args, _) = self else { return nil }
 
-        // Detect map-like nodes structurally: any blok with exactly 2 blok children
-        // where both have equal-length args and the first child contains all-string
-        // keys. This avoids relying on specific blok names which can change.
-        if args.count == 2,
-           let keysArgs = args[0].blokArgs,
-           let valuesArgs = args[1].blokArgs,
+        // Map-like only if this node is a known map producer AND both children
+        // are known array producers. Anchoring on names prevents conditionals
+        // and other 2-blok-child nodes from being misidentified as maps.
+        let mapNames: Set<String> = ["bk.action.map.Make", "map"]
+        let arrayNames: Set<String> = ["bk.action.array.Make", "array"]
+
+        if mapNames.contains(name),
+           args.count == 2,
+           case .blok(let keysName, let keysArgs, _) = args[0],
+           case .blok(let valuesName, let valuesArgs, _) = args[1],
+           arrayNames.contains(keysName),
+           arrayNames.contains(valuesName),
            keysArgs.count == valuesArgs.count,
            !keysArgs.isEmpty,
            keysArgs.allSatisfy({ if case .string = $0 { return true } else { return false } }) {
@@ -455,19 +461,35 @@ public final class BloksParser: Sendable {
                 case "n":
                     result.append("\n")
                 case "u":
-                    // Parse unicode escape \uXXXX
+                    // Parse unicode escape \uXXXX, joining surrogate pairs for code points > U+FFFF
                     state.advance()
-                    var hex = ""
-                    for _ in 0..<4 {
-                        guard let h = state.currentChar, h.isHexDigit else {
-                            throw BloksParserError.invalidEscapeSequence("\\u\(hex)", position: state.currentPosition)
+                    let codePoint = try parseHex4(&state)
+
+                    let scalarValue: UInt32
+                    if (0xD800...0xDBFF).contains(codePoint) {
+                        // High surrogate — require a following \uDCxx low surrogate
+                        guard state.currentChar == "\\" else {
+                            throw BloksParserError.invalidEscapeSequence("\\u\(String(codePoint, radix: 16))", position: state.currentPosition)
                         }
-                        hex.append(h)
                         state.advance()
+                        guard state.currentChar == "u" else {
+                            throw BloksParserError.invalidEscapeSequence("\\u\(String(codePoint, radix: 16))", position: state.currentPosition)
+                        }
+                        state.advance()
+                        let low = try parseHex4(&state)
+                        guard (0xDC00...0xDFFF).contains(low) else {
+                            throw BloksParserError.invalidEscapeSequence("\\u\(String(low, radix: 16))", position: state.currentPosition)
+                        }
+                        scalarValue = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00)
+                    } else if (0xDC00...0xDFFF).contains(codePoint) {
+                        // Unpaired low surrogate
+                        throw BloksParserError.invalidEscapeSequence("\\u\(String(codePoint, radix: 16))", position: state.currentPosition)
+                    } else {
+                        scalarValue = codePoint
                     }
-                    guard let codePoint = UInt32(hex, radix: 16),
-                          let scalar = Unicode.Scalar(codePoint) else {
-                        throw BloksParserError.invalidEscapeSequence("\\u\(hex)", position: state.currentPosition)
+
+                    guard let scalar = Unicode.Scalar(scalarValue) else {
+                        throw BloksParserError.invalidEscapeSequence("\\u\(String(scalarValue, radix: 16))", position: state.currentPosition)
                     }
                     result.append(Character(scalar))
                     continue // Skip the advance() at the end since we already advanced
@@ -483,6 +505,21 @@ public final class BloksParser: Sendable {
         }
 
         throw BloksParserError.unterminatedString(position: startPos)
+    }
+
+    private func parseHex4(_ state: inout ParseState) throws -> UInt32 {
+        var hex = ""
+        for _ in 0..<4 {
+            guard let h = state.currentChar, h.isHexDigit else {
+                throw BloksParserError.invalidEscapeSequence("\\u\(hex)", position: state.currentPosition)
+            }
+            hex.append(h)
+            state.advance()
+        }
+        guard let value = UInt32(hex, radix: 16) else {
+            throw BloksParserError.invalidEscapeSequence("\\u\(hex)", position: state.currentPosition)
+        }
+        return value
     }
 
     private func parseNumber(_ state: inout ParseState) throws -> BloksValue {
@@ -527,7 +564,7 @@ public final class BloksParser: Sendable {
             }
         }
 
-        guard let value = Double(numStr) else {
+        guard let value = Double(numStr), value.isFinite else {
             throw BloksParserError.invalidNumber(numStr, position: startPos)
         }
 

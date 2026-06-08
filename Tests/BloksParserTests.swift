@@ -163,7 +163,17 @@ struct BloksParserTests {
         }
         #expect(abs(value - 1.5e-5) < 0.0000001)
     }
-    
+
+    @Test func rejectsOverflowToInfinity() {
+        let parser = BloksParser()
+        #expect(throws: BloksParserError.self) {
+            try parser.parse("(test, 1e1000)")
+        }
+        #expect(throws: BloksParserError.self) {
+            try parser.parse("(test, -1e1000)")
+        }
+    }
+
     // MARK: - String Parsing Tests
     
     @Test func parseStringWithEscapes() throws {
@@ -187,7 +197,32 @@ struct BloksParserTests {
         }
         #expect(value == "hello world")
     }
-    
+
+    @Test func parseStringWithSurrogatePair() throws {
+        let parser = BloksParser()
+        // U+1F600 GRINNING FACE escaped as a UTF-16 surrogate pair in the payload
+        let result = try parser.parse(#"(test, "smile \uD83D\uDE00 end")"#)
+
+        guard case .string(let value) = result.blokArgs?[0] else {
+            Issue.record("Expected string")
+            return
+        }
+        #expect(value == "smile \u{1F600} end")
+    }
+
+    @Test func rejectsUnpairedSurrogate() {
+        let parser = BloksParser()
+        #expect(throws: BloksParserError.self) {
+            try parser.parse(#"(test, "\uD83D")"#)
+        }
+        #expect(throws: BloksParserError.self) {
+            try parser.parse(#"(test, "\uDE00")"#)
+        }
+        #expect(throws: BloksParserError.self) {
+            try parser.parse(#"(test, "\uD83DA")"#)
+        }
+    }
+
     @Test func parseStringWithEscapedQuotes() throws {
         let parser = BloksParser()
         let result = try parser.parse(#"(test, "say \"hello\"")"#)
