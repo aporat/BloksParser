@@ -39,20 +39,18 @@ extension BloksValue {
     /// array contains the given key, and returns it as a `[String: BloksValue]`.
     /// Returns `nil` if no matching map is found.
     public func findMap(containingKey targetKey: String) -> [String: BloksValue]? {
-        guard case .blok(let name, let args, _) = self else { return nil }
+        guard case .blok(_, let args, _) = self else { return nil }
 
-        // Map-like only if this node is a known map producer AND both children
-        // are known array producers. Anchoring on names prevents conditionals
-        // and other 2-blok-child nodes from being misidentified as maps.
-        let mapNames: Set<String> = ["bk.action.map.Make", "map"]
-        let arrayNames: Set<String> = ["bk.action.array.Make", "array"]
-
-        if mapNames.contains(name),
-           args.count == 2,
-           case .blok(let keysName, let keysArgs, _) = args[0],
-           case .blok(let valuesName, let valuesArgs, _) = args[1],
-           arrayNames.contains(keysName),
-           arrayNames.contains(valuesName),
+        // Detect maps structurally: a 2-arg blok whose children are both bloks
+        // with equal-length argument lists and the first child's args are all
+        // strings. This intentionally does NOT check blok names so it survives
+        // obfuscated payloads (e.g. Instagram rotates `bk.action.map.Make` to
+        // short codes like `f4i`). The `dict[targetKey] != nil` requirement
+        // below keeps false positives from 2-blok-child control-flow nodes
+        // vanishingly unlikely.
+        if args.count == 2,
+           case .blok(_, let keysArgs, _) = args[0],
+           case .blok(_, let valuesArgs, _) = args[1],
            keysArgs.count == valuesArgs.count,
            !keysArgs.isEmpty,
            keysArgs.allSatisfy({ if case .string = $0 { return true } else { return false } }) {
